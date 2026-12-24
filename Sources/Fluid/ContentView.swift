@@ -2938,7 +2938,7 @@ struct ContentView: View {
             self.logDictationPromptTrace("Model answer (A)", value: response.content)
         }
 
-        guard !response.content.isEmpty else {
+        guard !response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AIProcessingError.emptyResponse
         }
         return AITextProcessingResult(

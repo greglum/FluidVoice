@@ -40,6 +40,45 @@ final class LLMClientIdleConnectionTests: XCTestCase {
         XCTAssertEqual(self.server.connectionCount, 1)
     }
 
+    /// https://github.com/altic-dev/FluidVoice/issues/1570
+    /// A reply with only whitespace must count as empty, so callers keep the dictated words.
+    @MainActor
+    func testWhitespaceOnlyCleanupReplyIsAnEmptyResponse() async throws {
+        let keys = [
+            "SavedProviders", "SelectedProviderID", "AvailableModelsByProvider", "SelectedModelByProvider",
+            "DictationPromptOff", "SelectedDictationPromptID", "DictationPromptRoutingScope",
+        ]
+        let defaults = UserDefaults.standard
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { saved.forEach { defaults.set($1, forKey: $0) } }
+
+        let settings = SettingsStore.shared
+        let provider = SettingsStore.SavedProvider(
+            id: "issue-1570",
+            name: "Issue 1570",
+            baseURL: "http://127.0.0.1:\(self.server.port)/v1",
+            models: ["test-model"]
+        )
+        settings.savedProviders = [provider]
+        settings.availableModelsByProvider = ["custom:\(provider.id)": provider.models]
+        settings.selectedModelByProvider = ["custom:\(provider.id)": provider.models[0]]
+        settings.selectedProviderID = provider.id
+        // This scope always uses the selected provider, so saved prompt settings cannot send the request elsewhere.
+        settings.dictationPromptRoutingScope = .selectedAppsOnly
+        settings.setDictationPromptSelection(.default, for: .primary)
+
+        self.server.reply = "hi"
+        let cleaned = try await DictationPostProcessingService.shared.process("um hi")
+        XCTAssertEqual(cleaned.text, "hi")
+
+        self.server.reply = #" \n\t"#
+        do {
+            let blank = try await DictationPostProcessingService.shared.process("um hi")
+            XCTFail("Expected an empty response, got \(blank.text.debugDescription)")
+        } catch AIProcessingError.emptyResponse {}
+        XCTAssertEqual(self.server.requestCount, 2)
+    }
+
     // MARK: - Helpers
 
     private func makeClient(idleConnectionLimit: TimeInterval) -> LLMClient {
@@ -70,7 +109,14 @@ private final class KeepAliveServer: @unchecked Sendable {
     private let lock = NSLock()
     private var accepted: [NWConnection] = []
     private var requests = 0
+    private var replyContent = "Hi."
     private(set) var port: UInt16 = 0
+
+    /// Reply text, already escaped for a JSON string.
+    var reply: String {
+        get { self.lock.withLock { self.replyContent } }
+        set { self.lock.withLock { self.replyContent = newValue } }
+    }
 
     var connectionCount: Int {
         self.lock.withLock { self.accepted.count }
@@ -130,7 +176,7 @@ private final class KeepAliveServer: @unchecked Sendable {
     }
 
     private func respond(on connection: NWConnection) {
-        let body = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Hi."},"finish_reason":"stop"}]}"#
+        let body = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"\#(self.reply)"},"finish_reason":"stop"}]}"#
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: keep-alive\r\n\r\n"
         connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in })
     }

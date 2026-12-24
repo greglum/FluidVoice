@@ -356,7 +356,7 @@ final class DictationPostProcessingService {
         config.timeoutSeconds = 120
 
         let response = try await LLMClient.shared.call(config)
-        guard !response.content.isEmpty else {
+        guard !response.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AIProcessingError.emptyResponse
         }
         return Result(
