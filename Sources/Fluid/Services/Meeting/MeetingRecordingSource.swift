@@ -84,6 +84,24 @@ nonisolated enum MeetingRecordingSourceResolver {
         }
     }
 
+    /// The processes to record for `application`, or none when it is not running. A browser web app
+    /// plays its call through its browser, so recording the web app alone records silence.
+    static func capturedProcessIDs(
+        for application: MeetingApplicationIdentity,
+        in applications: [MeetingApplicationIdentity]
+    ) -> Set<Int32> {
+        func processIDs(_ bundleIdentifier: String) -> Set<Int32> {
+            Set(applications.filter { $0.bundleIdentifier == bundleIdentifier }.compactMap(\.processID).filter { $0 > 0 })
+        }
+        var selected = processIDs(application.bundleIdentifier)
+        if application.capturesAllInstances != true { selected.formIntersection([application.processID].compactMap { $0 }) }
+        // The browser can outlive the web app. Recovery must still see that the chosen app is gone.
+        guard !selected.isEmpty, let browser = MeetingAppRegistry.parentBrowser(ofWebApp: application.bundleIdentifier) else {
+            return selected
+        }
+        return selected.union(processIDs(browser))
+    }
+
     /// A small value snapshot for menus. Capture resolves the full process set again at start.
     static func applicationChoices(from applications: [MeetingApplicationIdentity]) -> [MeetingApplicationIdentity] {
         var seen = Set<String>()

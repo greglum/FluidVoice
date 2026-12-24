@@ -66,6 +66,39 @@ final class MeetingRecordingSourceTests: XCTestCase {
         XCTAssertEqual(Set(entries.map(\.id)).count, 1)
     }
 
+    // https://github.com/altic-dev/FluidVoice/issues/1505
+    func testAWebAppIsRecordedWithTheBrowserThatPlaysItsCall() {
+        func app(_ bundleIdentifier: String, _ processID: Int32) -> MeetingApplicationIdentity {
+            MeetingApplicationIdentity(bundleIdentifier: bundleIdentifier, processID: processID, displayName: bundleIdentifier)
+        }
+        func captured(_ application: MeetingApplicationIdentity, in applications: [MeetingApplicationIdentity]) -> Set<Int32> {
+            MeetingRecordingSourceResolver.capturedProcessIDs(for: application, in: applications)
+        }
+        let meet = app("com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan", 20)
+        let chrome = app("com.google.Chrome", 8)
+        let edgeMeet = app("com.microsoft.edgemac.app.abc", 30)
+        let edge = app("com.microsoft.edgemac", 9)
+        let zoomCopy = app("zoom", 44)
+        let running = [meet, chrome, edgeMeet, edge, self.zoom, zoomCopy]
+        let picked = MeetingRecordingSourceResolver.applicationChoices(from: running)
+
+        // Chosen in the picker, then detected automatically as one process.
+        XCTAssertEqual(captured(picked[0], in: running), [20, 8])
+        XCTAssertEqual(captured(picked[2], in: running), [30, 9])
+        XCTAssertEqual(captured(meet, in: running), [20, 8])
+        XCTAssertEqual(captured(edgeMeet, in: running), [30, 9])
+
+        // Everything else keeps its own processes: a browser does not pull in its web apps.
+        XCTAssertEqual(captured(picked[1], in: running), [8])
+        XCTAssertEqual(captured(picked[4], in: running), [42, 44])
+        XCTAssertEqual(captured(self.zoom, in: running), [42])
+
+        // Chrome stays open after the web app quits, and the chosen app still counts as gone.
+        XCTAssertEqual(captured(picked[0], in: [chrome]), [])
+        XCTAssertEqual(captured(meet, in: [chrome]), [])
+        XCTAssertEqual(captured(meet, in: [meet]), [20])
+    }
+
     func testMicrophoneLabelWhenNoDevicesAreAvailable() {
         var snapshot = self.snapshot()
         snapshot.microphones = MeetingMicrophoneCatalogSnapshot(identities: [], defaultCoreAudioUID: nil)

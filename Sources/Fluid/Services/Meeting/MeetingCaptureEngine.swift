@@ -756,16 +756,17 @@ private final nonisolated class ScreenCaptureMeetingRuntime: NSObject, MeetingCa
         }
         let filter: SCContentFilter
         let scope: MeetingCaptureScope
+        let candidates = content.applications.map {
+            MeetingApplicationIdentity(bundleIdentifier: $0.bundleIdentifier, processID: $0.processID, displayName: $0.applicationName)
+        }
         if let application, application.capturesAllInstances == true {
-            let matching = content.applications.filter { $0.bundleIdentifier == application.bundleIdentifier && $0.processID > 0 }
+            let processIDs = MeetingRecordingSourceResolver.capturedProcessIDs(for: application, in: candidates)
+            let matching = content.applications.filter { processIDs.contains($0.processID) }
             guard !matching.isEmpty else { throw MeetingCaptureError.applicationUnavailable(application.displayName) }
             guard let display = content.displays.first else { throw MeetingCaptureError.noCaptureDisplay }
             filter = SCContentFilter(display: display, including: matching, exceptingWindows: [])
             scope = .display
         } else if let application {
-            let candidates = content.applications.map {
-                MeetingApplicationIdentity(bundleIdentifier: $0.bundleIdentifier, processID: $0.processID, displayName: $0.applicationName)
-            }
             var requested = application
             // Only recovery may follow a relaunched app, and the resolver still requires one
             // unambiguous replacement. Initial capture must keep the confirmed process.
@@ -780,11 +781,15 @@ private final nonisolated class ScreenCaptureMeetingRuntime: NSObject, MeetingCa
             let resolved = try allowApplicationRelaunch
                 ? MeetingRecordingSourceResolver.resolveRecovery(source: source, applications: candidates)
                 : MeetingRecordingSourceResolver.resolve(mode: .onlineCall, source: source, target: nil, applications: candidates)
-            guard let runningApplication = content.applications.first(where: { $0.processID == resolved?.processID }) else {
+            guard let resolved, let runningApplication = content.applications.first(where: { $0.processID == resolved.processID }) else {
                 throw MeetingCaptureError.applicationUnavailable(application.displayName)
             }
 
-            if let window = Self.selectWindow(for: runningApplication, in: content, preferredWindowID: requested.windowID) {
+            let processIDs = MeetingRecordingSourceResolver.capturedProcessIDs(for: resolved, in: candidates)
+            // A window filter carries one app's audio, so a web app and its browser need an app filter.
+            if processIDs.count == 1,
+               let window = Self.selectWindow(for: runningApplication, in: content, preferredWindowID: requested.windowID)
+            {
                 filter = SCContentFilter(desktopIndependentWindow: window)
                 scope = .window
             } else {
@@ -792,7 +797,8 @@ private final nonisolated class ScreenCaptureMeetingRuntime: NSObject, MeetingCa
                     content.displays.first(where: { $0.displayID == displayID })
                 } ?? content.displays.first
                 guard let display else { throw MeetingCaptureError.noCaptureDisplay }
-                filter = SCContentFilter(display: display, including: [runningApplication], exceptingWindows: [])
+                let captured = content.applications.filter { processIDs.contains($0.processID) }
+                filter = SCContentFilter(display: display, including: captured, exceptingWindows: [])
                 scope = .display
             }
         } else {
